@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 
 from apps.core.auth import IsTrainerRole
 
-from .models import DietPlan, Exercise, WorkoutPlan
+from .models import Client, DietAdherence, DietPlan, Exercise, WorkoutPlan
 from .serializers import (
     DietPlanSerializer,
     ExerciseSerializer,
@@ -81,7 +81,9 @@ class WorkoutPlanAssignView(APIView):
         template = generics.get_object_or_404(
             WorkoutPlan, pk=pk, trainer=request.user, client__isnull=True
         )
-        client = generics.get_object_or_404(Client, pk=request.data.get("client_id"), trainer=request.user)
+        client = generics.get_object_or_404(
+            Client, pk=request.data.get("client_id"), trainer=request.user, is_active=True
+        )
         plan = WorkoutPlan.objects.create(
             trainer=request.user, client=client, name=template.name
         )
@@ -128,6 +130,63 @@ class DietPlanDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         return DietPlan.objects.filter(trainer=self.request.user)
 
+    def retrieve(self, request, *args, **kwargs):
+        """Feature 26: the diet payload carries the client's adherence
+        self-reports (status + reason) — READ-ONLY; there is no endpoint a
+        trainer could use to change them."""
+        plan = self.get_object()
+        data = DietPlanSerializer(plan).data
+        reports = DietAdherence.objects.filter(diet_plan=plan).select_related("client")
+        data["adherence_reports"] = [
+            {
+                "id": r.id,
+                "client_id": r.client_id,
+                "client_name": r.client.name,
+                "status": r.status,
+                "reason": r.reason,
+                "created_at": r.created_at,
+            }
+            for r in reports[:20]
+        ]
+        return Response(data)
+
+
+class DietAdherenceListView(APIView):
+    """Feature 26 — GET /api/diet-adherence/?client=&plan=
+    Trainer-side read-only listing of client diet self-reports."""
+
+    permission_classes = [IsTrainerRole]
+
+    def get(self, request):
+        qs = DietAdherence.objects.filter(client__trainer=request.user).select_related(
+            "client", "diet_plan"
+        )
+        client_id = request.query_params.get("client")
+        if client_id:
+            qs = qs.filter(client_id=client_id)
+        plan_id = request.query_params.get("plan")
+        if plan_id:
+            qs = qs.filter(diet_plan_id=plan_id)
+        status_filter = request.query_params.get("status")
+        if status_filter in ("approved", "declined"):
+            qs = qs.filter(status=status_filter)
+        return Response(
+            [
+                {
+                    "id": r.id,
+                    "client_id": r.client_id,
+                    "client_name": r.client.name,
+                    "diet_plan_id": r.diet_plan_id,
+                    "diet_plan_name": r.diet_plan.name if r.diet_plan_id else None,
+                    "session_id": r.session_id,
+                    "status": r.status,
+                    "reason": r.reason,
+                    "created_at": r.created_at,
+                }
+                for r in qs[:200]
+            ]
+        )
+
 
 class DietPlanAssignView(APIView):
     permission_classes = [IsTrainerRole]
@@ -138,7 +197,9 @@ class DietPlanAssignView(APIView):
         template = generics.get_object_or_404(
             DietPlan, pk=pk, trainer=request.user, client__isnull=True
         )
-        client = generics.get_object_or_404(Client, pk=request.data.get("client_id"), trainer=request.user)
+        client = generics.get_object_or_404(
+            Client, pk=request.data.get("client_id"), trainer=request.user, is_active=True
+        )
         plan = DietPlan.objects.create(
             trainer=request.user, client=client, name=template.name,
             daily_calories=template.daily_calories, protein=template.protein,

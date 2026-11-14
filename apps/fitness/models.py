@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import string
 
 from django.conf import settings
 from django.db import models
@@ -10,15 +11,22 @@ from django.db import models
 # Clients
 # ---------------------------------------------------------------------------
 
+# Charset for trainer-generated OTPs: letters + digits + special characters
+# (no whitespace — OTPs are compared after .strip() on login).
+OTP_CHARSET = string.ascii_letters + string.digits + "!@#$%^&*_-+="
+OTP_LENGTH = 10  # ≥ 8 per spec; large keyspace (~74^10) makes collisions negligible
+
 
 def generate_unique_otp() -> str:
     from apps.fitness.models import Client
 
-    for _ in range(50):
-        otp = f"{secrets.randbelow(10**6):06d}"
+    for _ in range(100):
+        otp = "".join(secrets.choice(OTP_CHARSET) for _ in range(OTP_LENGTH))
         if not Client.objects.filter(otp=otp).exists():
             return otp
-    return f"{secrets.randbelow(10**6):06d}"
+    # Keyspace is huge; a miss here still gets backed by the DB unique
+    # constraint on Client.otp (global across all trainers' clients).
+    return "".join(secrets.choice(OTP_CHARSET) for _ in range(OTP_LENGTH))
 
 
 class Client(models.Model):
@@ -34,11 +42,16 @@ class Client(models.Model):
     name = models.CharField(max_length=150)
     phone = models.CharField(max_length=32)
     email = models.EmailField()
-    # 6-digit OTP, unique across ALL trainers' clients; client logs in with it
-    # until they change it to their own credential on first login.
-    otp = models.CharField(max_length=6, unique=True, default=generate_unique_otp)
+    # Globally unique OTP (across ALL trainers' clients), letters + digits +
+    # special characters; client logs in with it until they change it to their
+    # own credential on first login.
+    otp = models.CharField(max_length=16, unique=True, default=generate_unique_otp)
     credential = models.CharField(max_length=128, blank=True)
     must_change_credential = models.BooleanField(default=True)
+    # Feature 4: set on the client's first successful login. While set, the
+    # trainer's client-details UI hides the OTP and offers a Reset button
+    # (feature 5 clears this flag when a fresh OTP is issued).
+    first_login_at = models.DateTimeField(null=True, blank=True)
 
     mode = models.CharField(max_length=16, choices=MODE_CHOICES, default="paid")
     goals = models.JSONField(default=list, blank=True)
@@ -333,6 +346,10 @@ class MealItem(models.Model):
 
 class FoodDiaryEntry(models.Model):
     STATUS = [("pending", "Pending review"), ("reviewed", "Reviewed")]
+    INTENT = [
+        ("actual", "Actually used"),
+        ("intended", "Intends to use"),
+    ]
 
     client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="food_entries")
     date = models.DateField()
@@ -340,12 +357,49 @@ class FoodDiaryEntry(models.Model):
     description = models.TextField()
     calories = models.PositiveIntegerField(null=True, blank=True)
     photo_url = models.URLField(blank=True)
+    # Feature 29: an entry is what the client actually used OR what they
+    # intend to use — the trainer reviews both.
+    intent = models.CharField(max_length=12, choices=INTENT, default="actual")
     status = models.CharField(max_length=16, choices=STATUS, default="pending")
     trainer_feedback = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-date", "-created_at"]
+
+
+class DietAdherence(models.Model):
+    """Feature 26: the client self-reports diet adherence.
+
+    The client (never the trainer) approves or declines their assigned diet
+    plan — or a session's recommended diet — with a required reason. The
+    trainer sees the status + reason read-only; there are no trainer-side
+    controls to change it.
+    """
+
+    STATUS = [("approved", "Approved"), ("declined", "Declined")]
+
+    client = models.ForeignKey(
+        Client, on_delete=models.CASCADE, related_name="diet_adherence"
+    )
+    diet_plan = models.ForeignKey(
+        "DietPlan", null=True, blank=True, on_delete=models.CASCADE,
+        related_name="adherence_reports",
+    )
+    session = models.ForeignKey(
+        "Session", null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="adherence_reports",
+    )
+    status = models.CharField(max_length=12, choices=STATUS)
+    reason = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name_plural = "Diet adherence reports"
+
+    def __str__(self) -> str:
+        return f"{self.client} {self.status} ({self.created_at:%Y-%m-%d})"
 
 
 class WaterLog(models.Model):
@@ -371,6 +425,11 @@ class Session(models.Model):
         ("completed", "Completed"),
         ("canceled", "Canceled"),
         ("no_show", "No-show"),
+        # Feature 21: the four remark-online outcomes. "approved" is the
+        # trainer-approved completion of an online session; "rescheduling"
+        # keeps the slot open while a new time is agreed.
+        ("approved", "Approved"),
+        ("rescheduling", "Rescheduling"),
     ]
     trainer = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sessions"
@@ -514,6 +573,14 @@ class SubscriptionPeriod(models.Model):
 
     class Meta:
         ordering = ["-start_date"]
+        # Feature 9: the same client can't book the same date range twice.
+        # (Amount/is_trial may differ; the range IS the period's identity.)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["client", "start_date", "end_date"],
+                name="uniq_period_client_range",
+            )
+        ]
 
     def overlaps_today(self) -> bool:
         from datetime import date
@@ -545,7 +612,8 @@ class Invoice(models.Model):
 
 
 class Payment(models.Model):
-    CHANNELS = [("cash", "Cash"), ("bank", "Bank"), ("telebirr", "Telebirr")]
+    # Feature 12: the client's payment channel — exactly these three options.
+    CHANNELS = [("telebirr", "Telebirr"), ("cbe", "CBE"), ("others", "Others")]
     STATUS = [
         ("pending", "Pending approval"),
         ("approved", "Approved"),
@@ -594,13 +662,18 @@ class Notification(models.Model):
     TYPES = [
         ("booking", "Booking"), ("payment", "Payment"), ("message", "Message"),
         ("alert", "Alert"), ("achievement", "Achievement"), ("request", "Request"),
+        # Feature 31: billing-state warnings (quarterly / setup fee) are
+        # pushed to the trainer once per state per day; "diet" carries the
+        # client's diet adherence self-report (feature 26).
+        ("billing_warning", "Billing warning"), ("billing_expired", "Billing expired"),
+        ("billing_on_hold", "Billing on hold"), ("diet", "Diet report"),
     ]
     target = models.CharField(max_length=8, choices=TARGETS)
     # trainer: user id; client: client id
     user_id = models.PositiveIntegerField()
     title = models.CharField(max_length=150)
     body = models.CharField(max_length=255)
-    type = models.CharField(max_length=16, choices=TYPES, default="alert")
+    type = models.CharField(max_length=24, choices=TYPES, default="alert")
     data = models.JSONField(default=dict, blank=True)
     read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)

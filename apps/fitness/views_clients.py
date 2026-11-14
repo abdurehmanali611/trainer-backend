@@ -34,7 +34,20 @@ from .services import assert_within_trainer, client_access_state, notify_client
 
 
 def trainer_clients_queryset(request):
+    """Active clients — the default for pickers and dashboards."""
     return Client.objects.filter(trainer=request.user, is_active=True)
+
+
+def listable_clients_queryset(request):
+    """Feature 18: deactivated clients STAY LISTED (marked inactive).
+    Honors ?status=active|inactive|all (default active for pickers)."""
+    status_param = (request.query_params.get("status") or "active").lower()
+    qs = Client.objects.filter(trainer=request.user)
+    if status_param == "inactive":
+        return qs.filter(is_active=False)
+    if status_param == "all":
+        return qs
+    return qs.filter(is_active=True)
 
 
 class ClientListView(generics.ListCreateAPIView):
@@ -47,7 +60,9 @@ class ClientListView(generics.ListCreateAPIView):
         return ClientListSerializer
 
     def get_queryset(self):
-        qs = trainer_clients_queryset(self.request)
+        # Feature 18: deactivated clients stay listed; pickers pass
+        # ?status=active to exclude them from assignment flows.
+        qs = listable_clients_queryset(self.request)
         mode = self.request.query_params.get("mode")
         if mode:
             qs = qs.filter(mode=mode)
@@ -107,14 +122,29 @@ class ClientDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = ClientDetailSerializer
 
     def get_queryset(self):
-        return trainer_clients_queryset(self.request)
+        # Inactive clients stay reachable for reactivation / detail.
+        return Client.objects.filter(trainer=self.request.user)
 
     def perform_destroy(self, instance):
-        instance.is_active = False
-        instance.save(update_fields=["is_active"])
+        """Feature 19: the trash icon deletes the client completely —
+        every trace is gone. All direct FKs to Client cascade (sessions,
+        reschedule/permission requests, periods, invoices, payments, chat,
+        diary, water, measurements, photos, PRs, streaks, achievements);
+        Notification and PushToken reference the client by plain integer
+        columns, so they are cleared explicitly. The old OTP/credential
+        dies with the row — re-registering creates a brand-new client."""
+        from .models import Notification, PushToken
+
+        Notification.objects.filter(target="client", user_id=instance.id).delete()
+        PushToken.objects.filter(user_type="client", user_id=instance.id).delete()
+        instance.delete()
 
 
 class ClientOtpView(APIView):
+    """Feature 5: Reset — issue a fresh unique OTP and clear the
+    'has logged in at least once' flag so the OTP becomes visible again
+    (until the client logs in with the new OTP)."""
+
     permission_classes = [IsTrainerRole]
 
     def post(self, request, pk):
@@ -124,7 +154,12 @@ class ClientOtpView(APIView):
         client.otp = generate_unique_otp()
         client.credential = ""
         client.must_change_credential = True
-        client.save(update_fields=["otp", "credential", "must_change_credential"])
+        client.first_login_at = None
+        client.save(
+            update_fields=[
+                "otp", "credential", "must_change_credential", "first_login_at",
+            ]
+        )
         return Response({"otp": client.otp})
 
 

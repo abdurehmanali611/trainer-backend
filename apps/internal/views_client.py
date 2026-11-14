@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from apps.fitness.models import (
     Achievement,
     Client,
+    DietAdherence,
     DietPlan,
     Exercise,
     FoodDiaryEntry,
@@ -236,7 +237,57 @@ class DietView(ClientAPIView):
         diet = DietPlan.objects.filter(client=c).order_by("-created_at").first()
         if not diet:
             return Response({"detail": "No diet plan assigned."}, status=404)
-        return Response(DietPlanSerializer(diet).data)
+        data = DietPlanSerializer(diet).data
+        # Feature 26: the client sees their own self-reports too.
+        data["my_adherence"] = [
+            {
+                "id": r.id,
+                "status": r.status,
+                "reason": r.reason,
+                "created_at": r.created_at,
+            }
+            for r in DietAdherence.objects.filter(client=c, diet_plan=diet)[:10]
+        ]
+        return Response(data)
+
+
+class DietAdherenceView(ClientAPIView):
+    """Feature 26: the client self-reports diet adherence — Approved or
+    Declined WITH a required reason. The trainer sees this read-only.
+    There is no trainer-side write path anywhere."""
+
+    def post(self, request):
+        c = self.client(request)
+        status_value = str(request.data.get("status") or "").strip().lower()
+        reason = str(request.data.get("reason") or "").strip()
+        if status_value not in ("approved", "declined"):
+            return Response(
+                {"detail": "status must be 'approved' or 'declined'."}, status=400
+            )
+        if not reason:
+            return Response({"detail": "A reason is required."}, status=400)
+        diet = DietPlan.objects.filter(
+            client=c, pk=request.data.get("diet_plan")
+        ).first()
+        if not diet:
+            diet = DietPlan.objects.filter(client=c).order_by("-created_at").first()
+        if not diet:
+            return Response({"detail": "No diet plan assigned."}, status=400)
+        report = DietAdherence.objects.create(
+            client=c, diet_plan=diet, status=status_value, reason=reason
+        )
+        # Trainer sees the report in their diet view (read-only) + a notification.
+        notify_trainer(
+            c.trainer,
+            f"Diet {status_value}",
+            f"{c.name} marked the diet as {status_value}: {reason[:80]}",
+            "diet",
+            {"client_id": c.id, "diet_plan_id": diet.id, "adherence_id": report.id},
+        )
+        return Response(
+            {"id": report.id, "status": report.status, "reason": report.reason},
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class ExerciseLibraryView(ClientAPIView):
@@ -391,7 +442,7 @@ class MyBillingView(ClientAPIView):
             invoice=invoice,
             client=c,
             transaction_id=transaction_id,
-            channel=channel if channel in ("cash", "bank", "telebirr") else "telebirr",
+            channel=channel if channel in ("telebirr", "cbe", "others") else "telebirr",
         )
         notify_trainer(
             c.trainer,
@@ -478,6 +529,7 @@ class FoodDiaryView(ClientAPIView):
 
     def post(self, request):
         c = self.client(request)
+        intent = request.data.get("intent") or "actual"
         entry = FoodDiaryEntry.objects.create(
             client=c,
             date=request.data.get("date") or date.today().isoformat(),
@@ -485,6 +537,8 @@ class FoodDiaryView(ClientAPIView):
             description=request.data.get("description", ""),
             calories=request.data.get("calories") or None,
             photo_url=request.data.get("photo_url", ""),
+            # Feature 29: actual (used) or intended (plans to use) entries.
+            intent=intent if intent in ("actual", "intended") else "actual",
         )
         return Response(
             FoodDiaryEntrySerializer(entry).data, status=status.HTTP_201_CREATED

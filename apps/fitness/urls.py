@@ -49,11 +49,13 @@ urlpatterns = [
     path("diet-plans/", views_plans.DietPlanListCreateView.as_view()),
     path("diet-plans/<int:pk>/", views_plans.DietPlanDetailView.as_view()),
     path("diet-plans/<int:pk>/assign/", views_plans.DietPlanAssignView.as_view()),
+    path("diet-adherence/", views_plans.DietAdherenceListView.as_view()),
     path("ai/suggest-plan/", views_plans.AISuggestPlanView.as_view()),
 
     # Scheduling
     path("sessions/", views_schedule.SessionListCreateView.as_view()),
     path("sessions/<int:pk>/", views_schedule.SessionDetailView.as_view()),
+    path("sessions/<int:pk>/merge/", views_schedule.SessionMergeView.as_view()),
     path("requests/", views_schedule.RequestQueueView.as_view()),
     path(
         "requests/reschedule/<int:pk>/decide/",
@@ -69,6 +71,7 @@ urlpatterns = [
     path("packages/", views_billing.PackageListCreateView.as_view()),
     path("packages/<int:pk>/", views_billing.PackageDetailView.as_view()),
     path("periods/", views_billing.PeriodListCreateView.as_view()),
+    path("periods/<int:pk>/", views_billing.PeriodDetailView.as_view()),
     path("invoices/", views_billing.InvoiceListView.as_view()),
     path("invoices/<int:pk>/", views_billing.InvoiceDetailView.as_view()),
     path("invoices/<int:pk>/forgive/", views_billing.InvoiceForgiveView.as_view()),

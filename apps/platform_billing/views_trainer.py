@@ -16,6 +16,7 @@ from .services import (
     create_setup_payment,
     display_name,
     ensure_billing,
+    ensure_state_notification,
     pending_payment,
     submit_quarterly_payment,
 )
@@ -26,6 +27,9 @@ class PlatformBillingView(APIView):
 
     def get(self, request):
         billing = ensure_billing(request.user)
+        # Feature 31: payment warnings reach the trainer's device too —
+        # deduped to one notification per state per day.
+        ensure_state_notification(billing)
         payments = PlatformPayment.objects.filter(trainer=request.user)[:20]
         return Response(
             {

@@ -7,6 +7,7 @@ from rest_framework import serializers
 from .models import (
     Achievement,
     Client,
+    DietAdherence,
     DietPlan,
     Exercise,
     FoodDiaryEntry,
@@ -118,13 +119,19 @@ class ClientDetailSerializer(ClientListSerializer):
     records = PersonalRecordSerializer(many=True, read_only=True)
     streak = StreakSerializer(read_only=True)
     achievements = AchievementSerializer(many=True, read_only=True)
-    otp = serializers.CharField(read_only=True)
+    # Feature 4: the OTP is only visible to the trainer until the client has
+    # logged in at least once — afterwards the UI shows a Reset button instead.
+    otp = serializers.SerializerMethodField()
 
     class Meta(ClientListSerializer.Meta):
         fields = ClientListSerializer.Meta.fields + [
-            "otp", "medical_history", "emergency_contact", "must_change_credential",
+            "otp", "first_login_at", "medical_history", "emergency_contact",
+            "must_change_credential",
             "measurements", "photos", "records", "streak", "achievements",
         ]
+
+    def get_otp(self, obj):
+        return None if obj.first_login_at else obj.otp
 
 
 class ClientCreateSerializer(serializers.ModelSerializer):
@@ -326,9 +333,26 @@ class FoodDiaryEntrySerializer(serializers.ModelSerializer):
         model = FoodDiaryEntry
         fields = [
             "id", "date", "meal_name", "description", "calories", "photo_url",
-            "status", "trainer_feedback", "created_at",
+            # Feature 29: actual vs intended entries — both reviewed by the trainer.
+            "intent", "status", "trainer_feedback", "created_at",
         ]
         read_only_fields = ["id", "status", "trainer_feedback", "created_at"]
+
+
+class DietAdherenceSerializer(serializers.ModelSerializer):
+    """Feature 26: the client's diet self-report — trainer view is read-only."""
+
+    diet_plan_name = serializers.CharField(
+        source="diet_plan.name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = DietAdherence
+        fields = [
+            "id", "client", "diet_plan", "diet_plan_name", "session",
+            "status", "reason", "created_at",
+        ]
+        read_only_fields = fields
 
 
 class WaterLogSerializer(serializers.ModelSerializer):

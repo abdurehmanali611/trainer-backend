@@ -15,8 +15,10 @@ from .models import (
 )
 
 QUARTER_DAYS = 90
-PAYMENT_WINDOW_DAYS = 5
-TRIAL_NOTICE_DAYS = 7
+# Feature 16: the quarterly warning opens 7 days before the quarter ends.
+PAYMENT_WINDOW_DAYS = 7
+# Feature 17: admin-created free trials warn 10 days before they end.
+TRIAL_NOTICE_DAYS = 10
 DEFAULT_SETUP_FEE = Decimal("15000")
 DEFAULT_QUARTERLY_FEE = Decimal("5000")
 
@@ -52,7 +54,8 @@ def billing_state(billing: TrainerBilling, on: date | None = None) -> str:
     on = on or today()
     if billing.trainer.is_superuser:
         return "exempt"
-    if billing.is_illustration:
+    # Feature 32: illustrative OR account_status=exempt → never billed.
+    if billing.is_illustration or billing.account_status == "exempt":
         return "exempt"
     if billing.account_status in ("deleted",):
         return "deleted"
@@ -217,6 +220,44 @@ def _payment_payload(payment: PlatformPayment | None) -> dict | None:
     }
 
 
+def ensure_state_notification(billing: TrainerBilling) -> None:
+    """Feature 31: produce ONE in-app notification + push per billing state
+    per day so the trainer's device actually gets the payment warning
+    (quarterly renewal window, expired, setup-fee states). Called from the
+    billing read — evaluated on read, deduped by (type, day)."""
+    from apps.fitness.models import Notification
+    from apps.fitness.services import notify_trainer
+
+    state = billing_state(billing)
+    push_states = {"warning", "expired", "setup_required", "on_hold"}
+    if state not in push_states:
+        return
+    notice = next((n for n in notices(billing) if n["severity"] in ("warning", "critical")), None)
+    if notice is None:
+        return
+    # Notification.type stays within its choices/max_length.
+    ntype = {
+        "warning": "billing_warning",
+        "expired": "billing_expired",
+        "on_hold": "billing_on_hold",
+    }.get(state, "alert")
+    already = Notification.objects.filter(
+        target="trainer",
+        user_id=billing.trainer_id,
+        type=ntype,
+        created_at__date=today(),
+    ).exists()
+    if already:
+        return
+    notify_trainer(
+        billing.trainer,
+        notice["title"],
+        notice["message"],
+        ntype,
+        {"state": state},
+    )
+
+
 def create_setup_payment(
     trainer,
     channel: str,
@@ -224,6 +265,10 @@ def create_setup_payment(
     source: str = "self_signup",
 ) -> PlatformPayment:
     billing = ensure_billing(trainer)
+    # Feature 32: an exempt (illustrative) trainer is never asked for money —
+    # every payment path is closed for them.
+    if billing.is_illustration:
+        raise ValueError("This account is exempt and cannot submit payments.")
     setup_fee, _ = plan_fees()
     payment = PlatformPayment.objects.create(
         trainer=trainer,
@@ -244,6 +289,9 @@ def create_setup_payment(
 
 def submit_quarterly_payment(trainer, channel: str, transaction_ref: str) -> PlatformPayment:
     billing = ensure_billing(trainer)
+    # Feature 32: exempt trainers never pay the quarterly fee either.
+    if billing.is_illustration:
+        raise ValueError("This account is exempt and cannot submit payments.")
     if not can_submit_quarterly(billing):
         raise ValueError("The quarterly payment window is not open yet.")
     if PlatformPayment.objects.filter(

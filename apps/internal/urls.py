@@ -17,6 +17,7 @@ urlpatterns = [
     path("client/plans/", views_client.PlanListView.as_view()),
     path("client/plans/<int:pk>/", views_client.PlanDetailView.as_view()),
     path("client/diet/", views_client.DietView.as_view()),
+    path("client/diet/adherence/", views_client.DietAdherenceView.as_view()),
     path("client/exercises/", views_client.ExerciseLibraryView.as_view()),
     path("client/schedule/", views_client.ScheduleView.as_view()),
     path("client/requests/reschedule/", views_client.RescheduleRequestCreateView.as_view()),

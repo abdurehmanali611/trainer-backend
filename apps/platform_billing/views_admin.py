@@ -340,25 +340,20 @@ class TrainersView(AdminBaseView):
         setup_fee, quarterly_fee = plan_fees()
         billing.setup_fee_etb = setup_fee
         billing.quarterly_fee_etb = quarterly_fee
-        billing.setup_fee_paid = True
-        billing.setup_approved_at = timezone.now()
-        billing.billing_started_at = today()
-        billing.paid_until = today() + timedelta(days=90)
-        agent_id = data.get("sales_agent_id")
+        # Feature 17: admin-created trainers get a free trial — setup fee is
+        # NOT auto-approved. Self-signup has no trial and submits setup immediately.
+        trial_days = int(data.get("trial_days") or data.get("free_trial_days") or 30)
+        if trial_days < 1:
+            trial_days = 30
+        billing.setup_fee_paid = False
+        billing.free_trial_ends_at = today() + timedelta(days=trial_days)
+        agent_id = data.get("sales_agent_id") or data.get("salesAgentId")
         if agent_id:
             billing.sales_agent_id = int(agent_id)
+        if data.get("isIllustrationTenant") or data.get("is_illustration"):
+            billing.is_illustration = True
+            billing.account_status = "exempt"
         billing.save()
-        PlatformPayment.objects.create(
-            trainer=trainer,
-            kind="setup",
-            amount_etb=setup_fee,
-            channel="admin",
-            transaction_ref="setup handled by admin",
-            status="approved",
-            source="admin",
-            reviewed_by=self.admin,
-            reviewed_at=timezone.now(),
-        )
         log_action(self.admin, "trainer.create", trainer, label=display_name(trainer))
         return Response(trainer_detail(trainer), status=201)
 

@@ -1,7 +1,11 @@
 """Client-facing auth endpoints — called by the trainer-client gateway."""
+import re
+
 from django.conf import settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -17,8 +21,14 @@ from apps.fitness.services import (
 )
 
 
-class ServiceTokenPermission:
-    def __call__(self, request):
+class ServiceTokenPermission(BasePermission):
+    """DRF permission: requires the shared X-Service-Token header.
+
+    (Must be a real BasePermission — DRF calls ``has_permission``; a plain
+    ``__call__`` made every internal endpoint raise AttributeError → 500.)
+    """
+
+    def has_permission(self, request, view):
         return request.headers.get("X-Service-Token", "") == settings.SERVICE_TOKEN
 
 
@@ -66,6 +76,12 @@ class ClientLoginView(APIView):
                 status=403,
             )
         tokens = issue_client_jwt(client)
+        # Feature 4: remember the first login so the trainer UI can hide the
+        # OTP and offer a Reset instead (kept in parity with the standalone
+        # trainer-client backend, which owns the live login path).
+        if client.first_login_at is None:
+            client.first_login_at = timezone.now()
+            client.save(update_fields=["first_login_at"])
         return Response(
             {
                 "blocked": False,
@@ -127,7 +143,7 @@ class ClientLockPaymentSubmitView(APIView):
             invoice_id=invoice_id,
             client=client,
             transaction_id=transaction_id,
-            channel=channel if channel in ("cash", "bank", "telebirr") else "telebirr",
+            channel=channel if channel in ("telebirr", "cbe", "others") else "telebirr",
         )
         notify_trainer(
             client.trainer,
@@ -142,19 +158,48 @@ class ClientLockPaymentSubmitView(APIView):
 
 
 class ClientChangeCredentialView(APIView):
-    """First login: client replaces the OTP with their own credential."""
+    """Feature 6: first login — client replaces the OTP with their own
+    credential (three-field contract, parity with the standalone backend)."""
 
     authentication_classes = []
     permission_classes = [ServiceTokenPermission]
 
     def post(self, request):
         client = require_client(request)
-        new_cred = (request.data.get("new_credential") or "").strip()
-        if len(new_cred) < 4:
+        old = (request.data.get("old_credential") or "").strip()
+        new = (request.data.get("new_credential") or "").strip()
+        confirm = (request.data.get("confirm_credential") or "").strip()
+        if not old or not new or not confirm:
             return Response(
-                {"detail": "Credential must be at least 4 characters."}, status=400
+                {
+                    "detail": (
+                        "old_credential, new_credential and confirm_credential "
+                        "are required."
+                    )
+                },
+                status=400,
             )
-        client.credential = new_cred
+        if client.effective_credential != old:
+            return Response({"detail": "Old OTP is incorrect."}, status=400)
+        if new != confirm:
+            return Response(
+                {"detail": "New OTP and confirmation do not match."}, status=400
+            )
+        if (
+            len(new) < 6
+            or not re.search(r"[A-Za-z]", new)
+            or not re.search(r"[0-9]", new)
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "New OTP must be at least 6 characters and include "
+                        "both letters and digits."
+                    )
+                },
+                status=400,
+            )
+        client.credential = new
         client.must_change_credential = False
         client.save(update_fields=["credential", "must_change_credential"])
         return Response({"detail": "Credential updated."})
