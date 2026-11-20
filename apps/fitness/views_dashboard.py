@@ -9,7 +9,7 @@ from apps.core.auth import IsTrainerRole
 
 from .models import Client, Invoice, Payment, Session
 from .serializers import ClientListSerializer
-from .services import client_access_state
+from .services import client_access_state, client_status_kind, evaluate_client
 
 
 class DashboardView(APIView):
@@ -21,7 +21,7 @@ class DashboardView(APIView):
         today = date.today()
         month_start = today.replace(day=1)
 
-        paid = trial = illustrative = due = blocked = needs_period = 0
+        paid = trial = discount = illustrative = due = blocked = needs_period = 0
         inactive_ids = []
         threshold = trainer.inactive_days_threshold or 7
         # Last completed session per client, fetched once instead of per row.
@@ -32,20 +32,19 @@ class DashboardView(APIView):
             .annotate(last=Max("date"))
         }
         for c in clients:
-            if c.mode == "illustrative":
+            ev = evaluate_client(c)
+            kind = client_status_kind(c, ev)
+            if kind == "illustration":
                 illustrative += 1
-            elif c.mode == "trial":
+            elif kind == "trial":
                 trial += 1
+            elif kind == "discount":
+                discount += 1
             else:
                 paid += 1
-            access = client_access_state(c)
-            if access["state"] == "blocked_no_period":
-                # Brand new client who has not been given a period yet — that is
-                # an onboarding step, not a blocked account.
-                needs_period += 1
-            elif access["state"] != "allowed":
+            if ev.blocked:
                 blocked += 1
-            if access["state"] == "allowed" and access.get("reason") == "pay_window":
+            elif ev.phase in ("ask", "grace"):
                 due += 1
             # A client is inactive only once their inactivity *surpasses* the
             # trainer's limit. Measure from the last completed session, or from
@@ -85,6 +84,7 @@ class DashboardView(APIView):
                     "total": len(clients),
                     "paid": paid,
                     "trial": trial,
+                    "discount": discount,
                     "illustrative": illustrative,
                     "payment_due": due,
                     "blocked": blocked,

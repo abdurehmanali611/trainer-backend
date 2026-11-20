@@ -128,7 +128,10 @@ class PeriodListCreateView(generics.ListCreateAPIView):
                 },
                 status=400,
             )
-        if not is_trial:
+        # A discount is paid once, at its end, only for POST-PAID clients. Prepaid
+        # clients already paid the discounted price, so there is nothing to bill.
+        inst = client.payment_instruction
+        if not is_trial and inst is not None and not inst.is_prepayment:
             Invoice.objects.create(
                 client=client, period=period, amount=amount, due_date=start
             )
@@ -244,9 +247,13 @@ class PeriodDetailView(generics.RetrieveUpdateDestroyAPIView):
                 elif pending.exists():
                     # Paid: the pending invoice mirrors the current amount.
                     pending.update(amount=period.amount)
-                elif not Invoice.objects.filter(period=period).exists():
-                    # trial -> paid with NO invoice for this period: create one.
-                    # (Paid/forgiven history rows are never rewritten.)
+                elif (
+                    not Invoice.objects.filter(period=period).exists()
+                    and period.client.payment_instruction is not None
+                    and not period.client.payment_instruction.is_prepayment
+                ):
+                    # trial -> discount with NO invoice for this period (post-paid
+                    # clients only): create one. Paid/forgiven history is kept.
                     Invoice.objects.create(
                         client=period.client,
                         period=period,

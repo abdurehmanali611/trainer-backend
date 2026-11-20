@@ -30,7 +30,13 @@ from .serializers import (
     ProgressPhotoSerializer,
     WaterLogSerializer,
 )
-from .services import assert_within_trainer, client_access_state, notify_client
+from .services import (
+    assert_within_trainer,
+    client_access_state,
+    client_status_kind,
+    evaluate_client,
+    notify_client,
+)
 
 
 def trainer_clients_queryset(request):
@@ -63,6 +69,9 @@ class ClientListView(generics.ListCreateAPIView):
         # Feature 18: deactivated clients stay listed; pickers pass
         # ?status=active to exclude them from assignment flows.
         qs = listable_clients_queryset(self.request)
+        bucket = (self.request.query_params.get("bucket") or "").lower()
+        if bucket:
+            qs = self._apply_bucket(qs, bucket)
         mode = self.request.query_params.get("mode")
         if mode:
             qs = qs.filter(mode=mode)
@@ -97,6 +106,36 @@ class ClientListView(generics.ListCreateAPIView):
                 | Q(phone__icontains=search)
                 | Q(email__icontains=search)
             )
+        return qs
+
+    # The seven list filters. They overlap on purpose (a paid client is also
+    # active; a deactivated client is also in All).
+    #   all           every client, deactivated ones included
+    #   active        not deactivated
+    #   deactivated   deactivated by the trainer
+    #   paid          active, not in a free trial, not on a discount, not illustration
+    #   trial         active and inside a free-trial period right now
+    #   illustration  active illustration clients (they never pay)
+    #   blocked       active clients asked to pay whose grace has run out
+    def _apply_bucket(self, qs, bucket):
+        base = Client.objects.filter(trainer=self.request.user)
+        if bucket == "all":
+            return base
+        if bucket == "active":
+            return base.filter(is_active=True)
+        if bucket == "deactivated":
+            return base.filter(is_active=False)
+        if bucket in ("paid", "trial", "discount", "illustration", "blocked"):
+            ids = []
+            for c in base.filter(is_active=True).prefetch_related("periods", "invoices"):
+                ev = evaluate_client(c)
+                kind = client_status_kind(c, ev)
+                if bucket == "blocked":
+                    if ev.blocked:
+                        ids.append(c.id)
+                elif kind == bucket:
+                    ids.append(c.id)
+            return base.filter(id__in=ids)
         return qs
 
     def list(self, request, *args, **kwargs):
@@ -161,6 +200,46 @@ class ClientOtpView(APIView):
             ]
         )
         return Response({"otp": client.otp})
+
+
+class ClientPaymentSetupView(APIView):
+    """Change HOW a client pays: another payment instruction, or make them an
+    illustration client (who never pays). There is deliberately no delete —
+    every client always has one of the two.
+
+    PATCH {illustration: true}                      -> illustration client
+    PATCH {illustration: false, payment_instruction: <id>}
+                                                    -> paying client on that instruction
+    """
+
+    permission_classes = [IsTrainerRole]
+
+    def patch(self, request, pk):
+        from .models import PaymentInstruction
+
+        client = generics.get_object_or_404(Client.objects.filter(trainer=request.user), pk=pk)
+        raw = request.data.get("illustration", client.mode == "illustrative")
+        illustration = raw is True or str(raw).lower() in ("true", "1")
+        if illustration:
+            client.mode = "illustrative"
+            client.payment_instruction = None
+        else:
+            instruction_id = request.data.get("payment_instruction")
+            if not instruction_id:
+                return Response(
+                    {"detail": "Choose a payment instruction, or mark the client as an illustration."},
+                    status=400,
+                )
+            instruction = PaymentInstruction.objects.filter(
+                pk=instruction_id, trainer=request.user
+            ).first()
+            if instruction is None:
+                return Response({"detail": "That payment instruction is not yours."}, status=400)
+            client.mode = "paid"
+            client.payment_instruction = instruction
+        client.save(update_fields=["mode", "payment_instruction"])
+        client.refresh_from_db()
+        return Response(ClientDetailSerializer(client).data)
 
 
 class ClientModeView(APIView):

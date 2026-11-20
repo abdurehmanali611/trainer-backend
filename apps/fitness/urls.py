@@ -20,6 +20,7 @@ urlpatterns = [
     path("clients/<int:pk>/", views_clients.ClientDetailView.as_view()),
     path("clients/<int:pk>/otp/", views_clients.ClientOtpView.as_view()),
     path("clients/<int:pk>/mode/", views_clients.ClientModeView.as_view()),
+    path("clients/<int:pk>/payment-setup/", views_clients.ClientPaymentSetupView.as_view()),
     path("clients/<int:pk>/measurements/", views_clients.MeasurementListView.as_view()),
     path("clients/<int:pk>/photos/", views_clients.ProgressPhotoListCreateView.as_view()),
     path("photos/<int:pk>/", views_clients.ProgressPhotoDeleteView.as_view()),

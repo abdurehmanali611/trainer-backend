@@ -123,22 +123,31 @@ def notices(billing: TrainerBilling, on: date | None = None) -> list[dict]:
     out: list[dict] = []
     if state == "trial_ending" and billing.free_trial_ends_at:
         left = (billing.free_trial_ends_at - on).days
+        ends = billing.free_trial_ends_at
         out.append(
             {
                 "id": "trial-ending",
                 "severity": "warning",
                 "title": f"Free trial ends in {left} day{'s' if left != 1 else ''}",
-                "message": "Your free trial is ending soon. Review your subscription in Billing.",
+                "message": (
+                    f"Your free trial ends on {ends:%b %d, %Y}. "
+                    "Review your subscription in Billing so you don't lose access."
+                ),
             }
         )
     if state == "warning" and billing.paid_until:
         left = (billing.paid_until - on).days
+        opened = billing.paid_until - timedelta(days=PAYMENT_WINDOW_DAYS)
         out.append(
             {
                 "id": "renewal-window",
                 "severity": "warning",
                 "title": "Quarterly payment window is open",
-                "message": f"Your current quarter ends in {left} day{'s' if left != 1 else ''}. Submit your payment reference before it ends to keep access.",
+                "message": (
+                    f"Your current quarter ends on {billing.paid_until:%b %d, %Y} "
+                    f"({left} day{'s' if left != 1 else ''} left). The payment window opened on "
+                    f"{opened:%b %d, %Y} — submit your payment reference before it ends to keep access."
+                ),
             }
         )
     if state == "expired":

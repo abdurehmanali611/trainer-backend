@@ -14,13 +14,9 @@ class TrainerTokenSerializer(TokenObtainPairSerializer):
         data = super().validate(attrs)
         data.update(issue_trainer_jwt(self.user))
         data["user_type"] = "trainer"
-        data["trainer"] = {
-            "id": self.user.id,
-            "username": self.user.username,
-            "full_name": self.user.full_name,
-            "email": self.user.email,
-            "gym_name": self.user.gym_name,
-        }
+        # The full profile (incl. avatar_url) so the header can show the photo
+        # straight after sign-in, not only after the next app start.
+        data["trainer"] = TrainerSerializer(self.user).data
         return data
 
 

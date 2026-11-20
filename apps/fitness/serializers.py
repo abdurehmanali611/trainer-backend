@@ -82,6 +82,11 @@ class ClientListSerializer(serializers.ModelSerializer):
     goal_label = serializers.SerializerMethodField()
     payment_instruction = serializers.PrimaryKeyRelatedField(read_only=True)
     payment_instruction_label = serializers.SerializerMethodField()
+    # What the client IS right now: paid | trial | discount | illustration.
+    status_kind = serializers.SerializerMethodField()
+    # The payment timeline (cycle / trial / discount dates, ask window, grace).
+    payment_timeline = serializers.SerializerMethodField()
+    is_blocked = serializers.SerializerMethodField()
 
     class Meta:
         model = Client
@@ -90,7 +95,45 @@ class ClientListSerializer(serializers.ModelSerializer):
             "target_weight", "body_fat", "avatar_url", "is_active", "created_at",
             "last_session_date", "access_state", "goal_label", "must_change_credential",
             "payment_instruction", "payment_instruction_label",
+            "status_kind", "payment_timeline", "is_blocked",
         ]
+
+    def _evaluation(self, obj):
+        from .services import evaluate_client
+
+        cached = getattr(obj, "_payment_evaluation", None)
+        if cached is None:
+            cached = evaluate_client(obj)
+            obj._payment_evaluation = cached
+        return cached
+
+    def get_status_kind(self, obj):
+        from .services import client_status_kind
+
+        return client_status_kind(obj, self._evaluation(obj))
+
+    def get_payment_timeline(self, obj):
+        ev = self._evaluation(obj)
+        out = dict(ev.timeline)
+        inst = obj.payment_instruction
+        out["instruction"] = (
+            {
+                "id": inst.id,
+                "label": inst.label,
+                "channel": inst.channel,
+                "cycle_label": inst.cycle_label,
+                "amount": str(inst.amount) if inst.amount is not None else None,
+                "is_prepayment": inst.is_prepayment,
+                "start_ask_days": inst.start_ask_days,
+                "grace_days": inst.grace_days,
+            }
+            if inst is not None
+            else None
+        )
+        return out
+
+    def get_is_blocked(self, obj):
+        return bool(obj.is_active and self._evaluation(obj).blocked and obj.mode != "illustrative")
 
     def get_last_session_date(self, obj):
         last = (
@@ -135,11 +178,16 @@ class ClientDetailSerializer(ClientListSerializer):
 
 
 class ClientCreateSerializer(serializers.ModelSerializer):
-    package_id = serializers.IntegerField(required=False, allow_null=True)
-    trial_days = serializers.IntegerField(required=False, default=14)
+    """Create a client. Every client is EITHER an illustration client (never
+    pays) OR has a payment instruction (how and when they pay) — one of the two
+    is required. There is no up-front period: a new client starts on the
+    instruction's own payment timeline; free trials / discounts are assigned
+    afterwards from the client's detail screen."""
+
     payment_instruction = serializers.PrimaryKeyRelatedField(
         queryset=PaymentInstruction.objects.all(), required=False, allow_null=True
     )
+    illustration = serializers.BooleanField(required=False, default=False, write_only=True)
     otp = serializers.CharField(read_only=True)
 
     class Meta:
@@ -147,8 +195,16 @@ class ClientCreateSerializer(serializers.ModelSerializer):
         fields = [
             "id", "name", "phone", "email", "goals", "medical_history",
             "emergency_contact", "current_weight", "target_weight", "body_fat",
-            "avatar_url", "package_id", "trial_days", "otp", "payment_instruction",
+            "avatar_url", "otp", "payment_instruction", "illustration",
         ]
+
+    def validate(self, attrs):
+        illustration = attrs.get("illustration", False)
+        if not illustration and attrs.get("payment_instruction") is None:
+            raise serializers.ValidationError(
+                {"payment_instruction": "Choose a payment instruction, or mark the client as an illustration."}
+            )
+        return attrs
 
     def validate_payment_instruction(self, value):
         if value is not None and value.trainer_id != self.context["request"].user.id:
@@ -162,33 +218,15 @@ class ClientCreateSerializer(serializers.ModelSerializer):
         return value
 
     def create(self, validated_data):
-        package_id = validated_data.pop("package_id", None)
-        trial_days = validated_data.pop("trial_days", 14) or 14
+        illustration = validated_data.pop("illustration", False)
         trainer = self.context["request"].user
-        client = Client.objects.create(trainer=trainer, **validated_data)
-
-        today = date.today()
-        if client.mode == "illustrative":
-            SubscriptionPeriod.objects.create(
-                client=client, start_date=today,
-                end_date=today + timedelta(days=3650), amount=0,
-            )
-        elif client.mode == "trial":
-            SubscriptionPeriod.objects.create(
-                client=client, start_date=today,
-                end_date=today + timedelta(days=trial_days), amount=0, is_trial=True,
-            )
-        else:  # paid
-            package = SubscriptionPackage.objects.filter(id=package_id, trainer=trainer).first()
-            amount = package.price if package else 0
-            end = today + timedelta(days=package.duration_days if package else 30)
-            period = SubscriptionPeriod.objects.create(
-                client=client, package=package, start_date=today, end_date=end, amount=amount,
-            )
-            Invoice.objects.create(
-                client=client, period=period, amount=amount, due_date=today,
-            )
-        return client
+        if illustration:
+            # An illustration client pays nothing, so it keeps no instruction.
+            validated_data["payment_instruction"] = None
+            validated_data["mode"] = "illustrative"
+        else:
+            validated_data["mode"] = "paid"
+        return Client.objects.create(trainer=trainer, **validated_data)
 
 
 # ---------------------------------------------------------------------------
