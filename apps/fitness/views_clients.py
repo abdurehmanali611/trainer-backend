@@ -33,6 +33,7 @@ from .serializers import (
 from .services import (
     assert_within_trainer,
     client_access_state,
+    client_paid_confirmed,
     client_status_kind,
     evaluate_client,
     notify_client,
@@ -132,6 +133,9 @@ class ClientListView(generics.ListCreateAPIView):
                 kind = client_status_kind(c, ev)
                 if bucket == "blocked":
                     if ev.blocked:
+                        ids.append(c.id)
+                elif bucket == "paid":
+                    if client_paid_confirmed(c, kind):
                         ids.append(c.id)
                 elif kind == bucket:
                     ids.append(c.id)

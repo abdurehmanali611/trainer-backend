@@ -84,6 +84,7 @@ class ClientListSerializer(serializers.ModelSerializer):
     payment_instruction_label = serializers.SerializerMethodField()
     # What the client IS right now: paid | trial | discount | illustration.
     status_kind = serializers.SerializerMethodField()
+    paid_confirmed = serializers.SerializerMethodField()
     # The payment timeline (cycle / trial / discount dates, ask window, grace).
     payment_timeline = serializers.SerializerMethodField()
     is_blocked = serializers.SerializerMethodField()
@@ -95,7 +96,7 @@ class ClientListSerializer(serializers.ModelSerializer):
             "target_weight", "body_fat", "avatar_url", "is_active", "created_at",
             "last_session_date", "access_state", "goal_label", "must_change_credential",
             "payment_instruction", "payment_instruction_label",
-            "status_kind", "payment_timeline", "is_blocked",
+            "status_kind", "paid_confirmed", "payment_timeline", "is_blocked",
         ]
 
     def _evaluation(self, obj):
@@ -111,6 +112,11 @@ class ClientListSerializer(serializers.ModelSerializer):
         from .services import client_status_kind
 
         return client_status_kind(obj, self._evaluation(obj))
+
+    def get_paid_confirmed(self, obj):
+        from .services import client_paid_confirmed, client_status_kind
+
+        return client_paid_confirmed(obj, client_status_kind(obj, self._evaluation(obj)))
 
     def get_payment_timeline(self, obj):
         ev = self._evaluation(obj)

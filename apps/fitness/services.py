@@ -195,6 +195,21 @@ def client_status_kind(client: Client, evaluation=None) -> str:
     return "paid" if ev.kind in ("paid", "none") else ev.kind
 
 
+def client_paid_confirmed(client: Client, kind: str) -> bool:
+    """Should a "paid" client be listed under Paid (and badged Paid)?
+
+    A prepaid client has already paid the first cycle. A POST-paid client has
+    paid nothing yet until a first invoice is paid (or forgiven), so until then
+    they are simply Active and do not appear under the Paid filter.
+    """
+    if kind != "paid":
+        return False
+    inst = client.payment_instruction
+    if inst is None or inst.is_prepayment:
+        return True
+    return client.invoices.filter(status__in=("paid", "forgiven")).exists()
+
+
 def client_access_state(client: Client) -> dict:
     """
     Decide whether a client can use the app (rules: payment_engine.py).

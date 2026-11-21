@@ -52,6 +52,28 @@ class ClientApiTests(TestCase):
         self.assertEqual(client.periods.count(), 0)
         self.assertEqual(res.json()["status_kind"], "paid")
 
+    def test_new_postpaid_client_is_active_not_paid_until_something_is_paid(self):
+        post = PaymentInstruction.objects.create(
+            trainer=self.trainer, label="Post monthly", channel="telebirr",
+            telebirr_number="0911", amount=900, billing_cycle="monthly",
+            is_prepayment=False, start_ask_days=3, grace_days=2,
+        )
+        res = self.make("Post1", payment_instruction=post.id)
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertFalse(res.json()["paid_confirmed"])
+        cid = res.json()["id"]
+        paid_ids = [c["id"] for c in self.api.get("/api/clients/?bucket=paid").json()["results"]]
+        active_ids = [c["id"] for c in self.api.get("/api/clients/?bucket=active").json()["results"]]
+        self.assertNotIn(cid, paid_ids)
+        self.assertIn(cid, active_ids)
+        # prepaid clients have already paid the first cycle
+        pre = self.make("Pre1").json()
+        self.assertTrue(pre["paid_confirmed"])
+        # once an invoice is paid the post-paid client counts as Paid
+        Invoice.objects.create(client_id=cid, amount=900, due_date=today(), status="paid")
+        paid_ids = [c["id"] for c in self.api.get("/api/clients/?bucket=paid").json()["results"]]
+        self.assertIn(cid, paid_ids)
+
     def test_create_illustration_client(self):
         res = self.make("Ill", illustration=True, payment_instruction=None)
         self.assertEqual(res.status_code, 201, res.content)

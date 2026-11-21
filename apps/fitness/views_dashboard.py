@@ -9,7 +9,12 @@ from apps.core.auth import IsTrainerRole
 
 from .models import Client, Invoice, Payment, Session
 from .serializers import ClientListSerializer
-from .services import client_access_state, client_status_kind, evaluate_client
+from .services import (
+    client_access_state,
+    client_paid_confirmed,
+    client_status_kind,
+    evaluate_client,
+)
 
 
 class DashboardView(APIView):
@@ -40,7 +45,7 @@ class DashboardView(APIView):
                 trial += 1
             elif kind == "discount":
                 discount += 1
-            else:
+            elif client_paid_confirmed(c, kind):
                 paid += 1
             if ev.blocked:
                 blocked += 1
