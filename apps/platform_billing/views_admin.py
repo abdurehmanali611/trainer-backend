@@ -88,7 +88,7 @@ def trainer_row(trainer: Trainer) -> dict:
         "subscriptionStatus": state,
         "setupFeeApproved": billing.setup_fee_paid,
         "setupFeeETB": _num(billing.setup_fee_etb),
-        "quarterlyFeeETB": _num(billing.quarterly_fee_etb),
+        "yearlyFeeETB": _num(billing.yearly_fee_etb),
         "ownerUserName": trainer.username,
         "createdAt": trainer.created_at,
         "billingHold": billing.billing_hold,
@@ -149,15 +149,15 @@ def trainer_detail(trainer: Trainer) -> dict:
         "modules": [],
         "logoUrl": None,
         "suggestedSetupFeeETB": _num(plan[0]),
-        "suggestedQuarterlyFeeETB": _num(plan[1]),
+        "suggestedYearlyFeeETB": _num(plan[1]),
         "feesManuallySet": _num(billing.setup_fee_etb) != _num(plan[0])
-        or _num(billing.quarterly_fee_etb) != _num(plan[1]),
+        or _num(billing.yearly_fee_etb) != _num(plan[1]),
         "pricingRuleId": None,
         "feesMatchCatalog": _num(billing.setup_fee_etb) == _num(plan[0])
-        and _num(billing.quarterly_fee_etb) == _num(plan[1]),
+        and _num(billing.yearly_fee_etb) == _num(plan[1]),
         "subscriptionPaymentApproved": billing.setup_fee_paid,
         "subscriptionPaidUntil": billing.paid_until,
-        "paidQuartersCount": billing.paid_quarters_count,
+        "paidYearsCount": billing.paid_years_count,
         "billingStartedAt": billing.billing_started_at,
         "freeTrialEndsAt": billing.free_trial_ends_at,
         "billingNotes": billing.billing_notes or None,
@@ -255,8 +255,8 @@ class DashboardSummaryView(AdminBaseView):
             if state in ("expired", "setup_pending", "setup_required", "on_hold"):
                 inactive += 1
         pending_setup = PlatformPayment.objects.filter(kind="setup", status="pending").count()
-        pending_quarterly = PlatformPayment.objects.filter(
-            kind="quarterly", status="pending"
+        pending_yearly = PlatformPayment.objects.filter(
+            kind="yearly", status="pending"
         ).count()
         unread = AdminChatMessage.objects.filter(
             sender="trainer", admin_read_at__isnull=True
@@ -267,7 +267,7 @@ class DashboardSummaryView(AdminBaseView):
         return Response(
             {
                 "pendingSetupPayments": pending_setup,
-                "pendingQuarterlyPayments": pending_quarterly,
+                "pendingYearlyPayments": pending_yearly,
                 "pendingYearlyPayments": 0,
                 "unreadFeedback": unread,
                 "suspendedTenants": suspended,
@@ -291,7 +291,7 @@ class DashboardSummaryView(AdminBaseView):
                 "expiredTrainers": states.get("expired", 0),
                 "setupPendingTrainers": setup_pending,
                 "totalClients": clients.count(),
-                "quarterlyRecurringETB": _num(plan[1]) * active_trainers,
+                "yearlyRecurringETB": _num(plan[1]) * active_trainers,
                 "setupPipelineETB": _num(plan[0]) * setup_pending,
             }
         )
@@ -337,9 +337,9 @@ class TrainersView(AdminBaseView):
             phone=str(data.get("phone", "")).strip(),
         )
         billing = ensure_billing(trainer)
-        setup_fee, quarterly_fee = plan_fees()
+        setup_fee, yearly_fee = plan_fees()
         billing.setup_fee_etb = setup_fee
-        billing.quarterly_fee_etb = quarterly_fee
+        billing.yearly_fee_etb = yearly_fee
         # Feature 17: admin-created trainers get a free trial — setup fee is
         # NOT auto-approved. Self-signup has no trial and submits setup immediately.
         trial_days = int(data.get("trial_days") or data.get("free_trial_days") or 30)
@@ -375,8 +375,8 @@ class TrainerBillingView(AdminBaseView):
         data = request.data
         if "setupFeeETB" in data:
             billing.setup_fee_etb = Decimal(str(data["setupFeeETB"] or 0))
-        if "quarterlyFeeETB" in data:
-            billing.quarterly_fee_etb = Decimal(str(data["quarterlyFeeETB"] or 0))
+        if "yearlyFeeETB" in data:
+            billing.yearly_fee_etb = Decimal(str(data["yearlyFeeETB"] or 0))
         if "billingNotes" in data:
             billing.billing_notes = str(data.get("billingNotes") or "")
         if "isIllustrationTenant" in data:
@@ -500,7 +500,7 @@ class PricingView(AdminBaseView):
                     "modulesKey": "trainer",
                     "modules": [],
                     "setupFeeETB": _num(p.setup_fee_etb),
-                    "quarterlyFeeETB": _num(p.quarterly_fee_etb),
+                    "yearlyFeeETB": _num(p.yearly_fee_etb),
                     "description": p.description,
                     "isActive": p.is_active,
                     "createdAt": p.created_at,
@@ -514,7 +514,7 @@ class PricingView(AdminBaseView):
         data = request.data
         plan = PricingPlan.objects.create(
             setup_fee_etb=Decimal(str(data.get("setupFeeETB") or 15000)),
-            quarterly_fee_etb=Decimal(str(data.get("quarterlyFeeETB") or 5000)),
+            yearly_fee_etb=Decimal(str(data.get("yearlyFeeETB") or 20000)),
             description=str(data.get("description") or ""),
             is_active=bool(data.get("isActive", True)),
         )
@@ -530,8 +530,8 @@ class PricingDetailView(AdminBaseView):
         data = request.data
         if "setupFeeETB" in data:
             plan.setup_fee_etb = Decimal(str(data["setupFeeETB"] or 0))
-        if "quarterlyFeeETB" in data:
-            plan.quarterly_fee_etb = Decimal(str(data["quarterlyFeeETB"] or 0))
+        if "yearlyFeeETB" in data:
+            plan.yearly_fee_etb = Decimal(str(data["yearlyFeeETB"] or 0))
         if "description" in data:
             plan.description = str(data.get("description") or "")
         if "isActive" in data:

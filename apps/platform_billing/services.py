@@ -14,13 +14,13 @@ from .models import (
     TrainerBilling,
 )
 
-QUARTER_DAYS = 90
-# Feature 16: the quarterly warning opens 7 days before the quarter ends.
+YEAR_DAYS = 365
+# Feature 16: the yearly warning opens 7 days before the paid year ends.
 PAYMENT_WINDOW_DAYS = 7
 # Feature 17: admin-created free trials warn 10 days before they end.
 TRIAL_NOTICE_DAYS = 10
 DEFAULT_SETUP_FEE = Decimal("15000")
-DEFAULT_QUARTERLY_FEE = Decimal("5000")
+DEFAULT_YEARLY_FEE = Decimal("20000")
 
 ALLOWED_STATES = {"trial", "trial_ending", "active", "warning", "exempt"}
 
@@ -32,17 +32,17 @@ def active_plan() -> PricingPlan | None:
 def plan_fees() -> tuple[Decimal, Decimal]:
     plan = active_plan()
     if plan:
-        return plan.setup_fee_etb, plan.quarterly_fee_etb
-    return DEFAULT_SETUP_FEE, DEFAULT_QUARTERLY_FEE
+        return plan.setup_fee_etb, plan.yearly_fee_etb
+    return DEFAULT_SETUP_FEE, DEFAULT_YEARLY_FEE
 
 
 def ensure_billing(trainer) -> TrainerBilling:
     billing, created = TrainerBilling.objects.get_or_create(trainer=trainer)
     if created:
-        setup_fee, quarterly_fee = plan_fees()
+        setup_fee, yearly_fee = plan_fees()
         billing.setup_fee_etb = setup_fee
-        billing.quarterly_fee_etb = quarterly_fee
-        billing.save(update_fields=["setup_fee_etb", "quarterly_fee_etb"])
+        billing.yearly_fee_etb = yearly_fee
+        billing.save(update_fields=["setup_fee_etb", "yearly_fee_etb"])
     return billing
 
 
@@ -96,7 +96,7 @@ def window_opens_on(billing: TrainerBilling) -> date | None:
     return billing.paid_until - timedelta(days=PAYMENT_WINDOW_DAYS)
 
 
-def can_submit_quarterly(billing: TrainerBilling, on: date | None = None) -> bool:
+def can_submit_yearly(billing: TrainerBilling, on: date | None = None) -> bool:
     on = on or today()
     if billing.is_illustration or billing.billing_hold:
         return False
@@ -142,9 +142,9 @@ def notices(billing: TrainerBilling, on: date | None = None) -> list[dict]:
             {
                 "id": "renewal-window",
                 "severity": "warning",
-                "title": "Quarterly payment window is open",
+                "title": "Yearly payment window is open",
                 "message": (
-                    f"Your current quarter ends on {billing.paid_until:%b %d, %Y} "
+                    f"Your current year ends on {billing.paid_until:%b %d, %Y} "
                     f"({left} day{'s' if left != 1 else ''} left). The payment window opened on "
                     f"{opened:%b %d, %Y} — submit your payment reference before it ends to keep access."
                 ),
@@ -155,8 +155,8 @@ def notices(billing: TrainerBilling, on: date | None = None) -> list[dict]:
             {
                 "id": "expired",
                 "severity": "critical",
-                "title": "Quarterly payment required",
-                "message": "Your subscription has ended. Submit a quarterly payment reference to restore access.",
+                "title": "Yearly payment required",
+                "message": "Your subscription has ended. Submit a yearly payment reference to restore access.",
             }
         )
     if state == "setup_pending":
@@ -190,26 +190,26 @@ def notices(billing: TrainerBilling, on: date | None = None) -> list[dict]:
 
 
 def billing_payload(billing: TrainerBilling) -> dict:
-    setup_fee, quarterly_fee = plan_fees()
+    setup_fee, yearly_fee = plan_fees()
     state = billing_state(billing)
     setup_pending = pending_payment(billing, "setup")
-    quarterly_pending = pending_payment(billing, "quarterly")
+    yearly_pending = pending_payment(billing, "yearly")
     return {
         "state": state,
         "allowed": state in ALLOWED_STATES,
         "setup_fee_etb": float(billing.setup_fee_etb or setup_fee),
-        "quarterly_fee_etb": float(billing.quarterly_fee_etb or quarterly_fee),
+        "yearly_fee_etb": float(billing.yearly_fee_etb or yearly_fee),
         "setup_fee_paid": billing.setup_fee_paid,
         "free_trial_ends_at": billing.free_trial_ends_at,
         "paid_until": billing.paid_until,
         "billing_started_at": billing.billing_started_at,
-        "paid_quarters_count": billing.paid_quarters_count,
+        "paid_years_count": billing.paid_years_count,
         "billing_hold": billing.billing_hold,
         "is_illustration": billing.is_illustration,
         "days_remaining": days_remaining(billing),
         "window_opens_on": window_opens_on(billing),
-        "can_submit_payment": can_submit_quarterly(billing),
-        "pending_payment": _payment_payload(setup_pending or quarterly_pending),
+        "can_submit_payment": can_submit_yearly(billing),
+        "pending_payment": _payment_payload(setup_pending or yearly_pending),
         "notices": notices(billing),
     }
 
@@ -232,7 +232,7 @@ def _payment_payload(payment: PlatformPayment | None) -> dict | None:
 def ensure_state_notification(billing: TrainerBilling) -> None:
     """Feature 31: produce ONE in-app notification + push per billing state
     per day so the trainer's device actually gets the payment warning
-    (quarterly renewal window, expired, setup-fee states). Called from the
+    (yearly renewal window, expired, setup-fee states). Called from the
     billing read — evaluated on read, deduped by (type, day)."""
     from apps.fitness.models import Notification
     from apps.fitness.services import notify_trainer
@@ -296,30 +296,30 @@ def create_setup_payment(
     return payment
 
 
-def submit_quarterly_payment(trainer, channel: str, transaction_ref: str) -> PlatformPayment:
+def submit_yearly_payment(trainer, channel: str, transaction_ref: str) -> PlatformPayment:
     billing = ensure_billing(trainer)
-    # Feature 32: exempt trainers never pay the quarterly fee either.
+    # Feature 32: exempt trainers never pay the yearly fee either.
     if billing.is_illustration:
         raise ValueError("This account is exempt and cannot submit payments.")
-    if not can_submit_quarterly(billing):
-        raise ValueError("The quarterly payment window is not open yet.")
+    if not can_submit_yearly(billing):
+        raise ValueError("The yearly payment window is not open yet.")
     if PlatformPayment.objects.filter(
-        trainer=trainer, kind="quarterly", status="pending"
+        trainer=trainer, kind="yearly", status="pending"
     ).exists():
-        raise ValueError("A quarterly payment is already waiting for approval.")
-    _, quarterly_fee = plan_fees()
+        raise ValueError("A yearly payment is already waiting for approval.")
+    _, yearly_fee = plan_fees()
     return PlatformPayment.objects.create(
         trainer=trainer,
-        kind="quarterly",
-        amount_etb=billing.quarterly_fee_etb or quarterly_fee,
+        kind="yearly",
+        amount_etb=billing.yearly_fee_etb or yearly_fee,
         channel=channel.strip(),
         transaction_ref=transaction_ref.strip(),
         source="trainer_app",
     )
 
 
-def add_months_quarters(start: date, quarters: int = 1) -> date:
-    return start + timedelta(days=QUARTER_DAYS * quarters)
+def add_years(start: date, years: int = 1) -> date:
+    return start + timedelta(days=YEAR_DAYS * years)
 
 
 def approve_payment(payment: PlatformPayment, reviewer=None) -> PlatformPayment:
@@ -331,11 +331,11 @@ def approve_payment(payment: PlatformPayment, reviewer=None) -> PlatformPayment:
         if not billing.billing_started_at:
             billing.billing_started_at = on
         if not billing.paid_until:
-            billing.paid_until = add_months_quarters(on)
+            billing.paid_until = add_years(on)
     else:
         base = billing.paid_until or on
-        billing.paid_until = add_months_quarters(base)
-        billing.paid_quarters_count += 1
+        billing.paid_until = add_years(base)
+        billing.paid_years_count += 1
         payment.period_start = base
         payment.period_end = billing.paid_until
         if not billing.billing_started_at:
@@ -369,7 +369,7 @@ def set_trial_end(trainer, trial_end: date | None) -> TrainerBilling:
     billing = ensure_billing(trainer)
     billing.free_trial_ends_at = trial_end
     if trial_end and billing.setup_fee_paid:
-        billing.paid_until = add_months_quarters(trial_end)
+        billing.paid_until = add_years(trial_end)
         if not billing.billing_started_at:
             billing.billing_started_at = trial_end
     billing.save()

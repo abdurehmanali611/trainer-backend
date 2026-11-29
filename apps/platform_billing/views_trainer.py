@@ -18,7 +18,7 @@ from .services import (
     ensure_billing,
     ensure_state_notification,
     pending_payment,
-    submit_quarterly_payment,
+    submit_yearly_payment,
 )
 
 
@@ -84,7 +84,7 @@ class PlatformPaymentSubmitView(APIView):
                 {"detail": "Payment channel and transaction number are required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if pending_payment(billing, "setup" if not billing.setup_fee_paid else "quarterly"):
+        if pending_payment(billing, "setup" if not billing.setup_fee_paid else "yearly"):
             return Response(
                 {"detail": "A payment reference is already waiting for review."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -93,7 +93,7 @@ class PlatformPaymentSubmitView(APIView):
             if not billing.setup_fee_paid:
                 payment = create_setup_payment(request.user, channel, transaction_ref)
             else:
-                payment = submit_quarterly_payment(request.user, channel, transaction_ref)
+                payment = submit_yearly_payment(request.user, channel, transaction_ref)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(
@@ -125,7 +125,7 @@ class LockedPaymentSubmitView(APIView):
         if not trainer or trainer.is_superuser:
             return Response({"detail": "Invalid credentials."}, status=401)
         billing = ensure_billing(trainer)
-        if pending_payment(billing, "setup" if not billing.setup_fee_paid else "quarterly"):
+        if pending_payment(billing, "setup" if not billing.setup_fee_paid else "yearly"):
             return Response(
                 {"detail": "A payment reference is already waiting for review."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -134,7 +134,7 @@ class LockedPaymentSubmitView(APIView):
             if not billing.setup_fee_paid:
                 payment = create_setup_payment(trainer, channel, transaction_ref)
             else:
-                payment = submit_quarterly_payment(trainer, channel, transaction_ref)
+                payment = submit_yearly_payment(trainer, channel, transaction_ref)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=400)
         return Response(
