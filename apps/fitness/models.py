@@ -69,6 +69,13 @@ class Client(models.Model):
         related_name="clients",
     )
 
+    # Gym access, mirrored from apps.gyms on every gym sync. trainer-client reads
+    # these exact columns (shared DB): gym_machine_id stays null until the gym
+    # allocates it; gym_sync_status is 'pending' or 'synced'.
+    gym_name = models.CharField(max_length=160, blank=True, default="")
+    gym_machine_id = models.IntegerField(null=True, blank=True)
+    gym_sync_status = models.CharField(max_length=10, default="pending")
+
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

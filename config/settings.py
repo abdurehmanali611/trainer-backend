@@ -40,6 +40,7 @@ INSTALLED_APPS = [
     "apps.fitness",
     "apps.platform_billing",
     "apps.internal",
+    "apps.gyms",
 ]
 
 MIDDLEWARE = [
@@ -171,3 +172,8 @@ CLOUDINARY_PRESET_NAME = env("CLOUDINARY_PRESET_NAME", "")
 # Subscription grace: client keeps access between period start and end even if
 # the invoice is still pending (they pay inside the window).
 SUBSCRIPTION_LOCK_AT_END_DATE = True
+
+# Gym platform link API (server to server). The secret stays on this server only.
+GYM_LINK_URL = env("GYM_LINK_URL", "")
+GYM_LINK_SECRET = env("GYM_LINK_SECRET", "")
+GYM_LINK_TIMEOUT = float(env("GYM_LINK_TIMEOUT", "8"))

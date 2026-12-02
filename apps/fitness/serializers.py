@@ -171,16 +171,24 @@ class ClientDetailSerializer(ClientListSerializer):
     # Feature 4: the OTP is only visible to the trainer until the client has
     # logged in at least once — afterwards the UI shows a Reset button instead.
     otp = serializers.SerializerMethodField()
+    gym_link = serializers.SerializerMethodField()
 
     class Meta(ClientListSerializer.Meta):
         fields = ClientListSerializer.Meta.fields + [
-            "otp", "first_login_at", "medical_history", "emergency_contact",
+            "gym_link", "otp", "first_login_at", "medical_history", "emergency_contact",
             "must_change_credential",
             "measurements", "photos", "records", "streak", "achievements",
         ]
 
     def get_otp(self, obj):
         return None if obj.first_login_at else obj.otp
+
+    def get_gym_link(self, obj):
+        from apps.gyms.models import ClientGymLink
+        from apps.gyms.serializers import ClientGymLinkSerializer
+
+        link = ClientGymLink.objects.filter(client=obj).select_related("gym").first()
+        return ClientGymLinkSerializer(link).data if link else None
 
 
 class ClientCreateSerializer(serializers.ModelSerializer):

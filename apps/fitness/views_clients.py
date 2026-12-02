@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.auth import IsTrainerRole
+from apps.gyms.services import release_client, sync_client
 
 from .models import (
     Achievement,
@@ -157,6 +158,7 @@ class ClientListView(generics.ListCreateAPIView):
             "Welcome!",
             "Your trainer set up your account. Log in with the OTP they shared.",
         )
+        sync_client(client)  # gym link: machine ID + sync status (never raises)
         return Response(ClientDetailSerializer(client).data, status=status.HTTP_201_CREATED)
 
 
@@ -168,6 +170,10 @@ class ClientDetailView(generics.RetrieveUpdateDestroyAPIView):
         # Inactive clients stay reachable for reactivation / detail.
         return Client.objects.filter(trainer=self.request.user)
 
+    def perform_update(self, serializer):
+        client = serializer.save()
+        sync_client(client)  # name / active-state changes reach the gym; deactivation sends DELETE
+
     def perform_destroy(self, instance):
         """Feature 19: the trash icon deletes the client completely —
         every trace is gone. All direct FKs to Client cascade (sessions,
@@ -178,6 +184,7 @@ class ClientDetailView(generics.RetrieveUpdateDestroyAPIView):
         dies with the row — re-registering creates a brand-new client."""
         from .models import Notification, PushToken
 
+        release_client(instance)
         Notification.objects.filter(target="client", user_id=instance.id).delete()
         PushToken.objects.filter(user_type="client", user_id=instance.id).delete()
         instance.delete()
